@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    
+    function isNovelAuthor(novelId) {
+      return isAuthenticated() && get(/databases/$(database)/documents/novels/$(novelId)).data.authorUid == request.auth.uid;
+    }
+
+    function isValidStatUpdate(novelId, field) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([field]) &&
+             request.resource.data[field] == resource.data[field] + 1;
+    }
+
+    function isValidLikeUpdate(novelId) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount']) &&
+             math.abs(request.resource.data.likesCount - resource.data.likesCount) == 1 &&
+             (
+               (request.resource.data.likesCount > resource.data.likesCount &&
+                !exists(/databases/$(database)/documents/novels/$(novelId)/likes/$(request.auth.uid)) &&
+                getAfter(/databases/$(database)/documents/novels/$(novelId)/likes/$(request.auth.uid)) != null) ||
+               (request.resource.data.likesCount < resource.data.likesCount &&
+                exists(/databases/$(database)/documents/novels/$(novelId)/likes/$(request.auth.uid)) &&
+                getAfter(/databases/$(database)/documents/novels/$(novelId)/likes/$(request.auth.uid)) == null)
+             );
+    }
+
+    // User profiles
+    match /users/{userId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // Novels
+    match /novels/{novelId} {
+      allow read: if (isAuthenticated() && resource.data.authorUid == request.auth.uid) || resource.data.status == 'published';
+      allow update: if (isAuthenticated() && resource.data.authorUid == request.auth.uid) || 
+                    isValidLikeUpdate(novelId) || 
+                    isValidStatUpdate(novelId, 'viewsCount') || 
+                    isValidStatUpdate(novelId, 'sharesCount');
+      allow delete: if isAuthenticated() && resource.data.authorUid == request.auth.uid;
+      allow create: if isAuthenticated() && request.resource.data.authorUid == request.auth.uid;
+      
+      // Likes subcollection
+      match /likes/{userId} {
+        allow read: if isAuthenticated();
+        allow write: if isOwner(userId);
+      }
+      
+      // Chapters subcollection
+      match /chapters/{chapterId} {
+        allow read: if isNovelAuthor(novelId) || get(/databases/$(database)/documents/novels/$(novelId)).data.status == 'published';
+        allow write: if isNovelAuthor(novelId);
+      }
+      
+      // Characters subcollection
+      match /characters/{characterId} {
+        allow read: if isNovelAuthor(novelId) || get(/databases/$(database)/documents/novels/$(novelId)).data.status == 'published';
+        allow write: if isNovelAuthor(novelId);
+      }
+    }
+  }
+}
